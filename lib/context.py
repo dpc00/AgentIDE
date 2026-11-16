@@ -42,6 +42,52 @@ def _viewport_width(window):
     return view.viewport_extent()[0]
 
 
+def _snapshot_viewports(window):
+    """Remember where every view is scrolled before the layout changes.
+
+    set_layout resizes the groups; a terminal view keeps its scroll as a pixel
+    offset, so after the resize the same offset points at different text (a
+    vertical split even re-wraps it). The reader must not be moved by a layout
+    change they did not make (2026-11-16: "NOTHING SHOULD BE ALLOWED TO CHANGE
+    MY POSITION IN THE SCROLLBACK, EVER").
+    """
+    saved = {}
+    try:
+        views = window.views()
+    except Exception:
+        return saved
+    for view in views:
+        try:
+            saved[view.id()] = view.viewport_position()
+        except Exception:
+            pass
+    return saved
+
+
+def _restore_viewports(window, saved, delay_ms=0):
+    """Re-apply saved viewport positions once the layout has settled."""
+    if not saved:
+        return
+
+    def apply():
+        try:
+            views = window.views()
+        except Exception:
+            return
+        for view in views:
+            pos = saved.get(view.id())
+            if pos is None:
+                continue
+            try:
+                view.set_viewport_position(pos, False)
+            except Exception:
+                pass
+
+    # A layout pass is queued after set_layout, so restore on the next tick
+    # (or after the caller's own delay) rather than inside this call.
+    sublime.set_timeout(apply, delay_ms if delay_ms > 0 else 0)
+
+
 def side_group(window):
     """Group index for tabs AgentIDE opens: a right-hand pane, so the
     user's own tabs stay untouched. Creates the split on first use.
@@ -93,7 +139,9 @@ def side_group(window):
             cells = [[0, 0, 1, 1], [0, 1, 1, 2]]
 
         applied_layout = {"cols": cols, "rows": rows, "cells": cells}
+        saved_viewports = _snapshot_viewports(window)
         window.set_layout(applied_layout)
+        _restore_viewports(window, saved_viewports)
 
         if save_original:
             _saved_layouts[window_id] = {
@@ -158,7 +206,9 @@ def restore_layout(window):
 def _apply_restore(window, layout, window_id):
     """Actually apply the layout restore."""
     try:
+        saved_viewports = _snapshot_viewports(window)
         window.set_layout(layout)
+        _restore_viewports(window, saved_viewports)
         _saved_layouts.pop(window_id, None)
     except Exception:
         error_handling = settings().get("error_handling", "warn")
